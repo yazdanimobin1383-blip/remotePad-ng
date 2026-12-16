@@ -163,3 +163,5 @@ Reviews are very welcome: if you spot AI slop (dead code, wrong assumptions, nee
 RemotePad NG is free software under the [GNU General Public License v3](LICENSE).
 - Original work: copyright © xfangfang and the remotePad contributors.
 - Changes in RemotePad NG: copyright © 2026 MoHadiShibli. They're listed in [CHANGELOG.md](CHANGELOG.md).
+
+- test build 1
