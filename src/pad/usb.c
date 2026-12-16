@@ -11,7 +11,7 @@
 #include "user.h"
 #include "utils.h"
 
-// ساختارهای داده کیبورد و موس PS4 (برای خواندن امن با بافر ۶۴ بایتی)
+// ساختارهای داده کیبورد و موس PS4
 typedef struct SceKeyboardData {
     uint8_t leftControl;
     uint8_t leftShift;
@@ -36,7 +36,6 @@ typedef struct SceMouseData {
     uint32_t timestamp;
 } SceMouseData;
 
-// نوع اشاره‌گر توابع ماژول‌های کیبورد و موس
 typedef int32_t (*FnKeyboardInit)(void);
 typedef int32_t (*FnKeyboardOpen)(int32_t userId, int32_t type, int32_t index, void *param);
 typedef int32_t (*FnKeyboardRead)(int32_t handle, void *data, int32_t count);
@@ -107,8 +106,6 @@ static bool keyDownRaw(const uint8_t *raw, uint8_t code) {
         if (kbd->keyCode[i] == code)
             return true;
     }
-    // پشتیبانی از چیدمان فشرده HID (کدها از بایت ۲ شروع می‌شوند)
-    // در چیدمان عادی PS4 بایت‌های ۲ تا ۷ فقط ۰ یا ۱ هستند و هرگز با کد کلید (>= 4) برابر نمی‌شوند
     for (int i = 0; i < 6; i++) {
         if (raw[2 + i] == code)
             return true;
@@ -225,50 +222,49 @@ static int32_t usbReadState(RemotePad *pad, OrbisPadData *data) {
         data->count = pad->connectCount ? pad->connectCount : (connected ? 1 : 0);
     }
 
-    // خواندن کیبورد (تا ۱۶ نمونه در هر فراخوانی)
-    if (keyboardHandle >= 0 && (fnKeyboardRead != NULL || fnKeyboardReadState != NULL)) {
+    // خواندن وضعیت فعلی کیبورد
+    if (keyboardHandle >= 0 && fnKeyboardReadState != NULL) {
+        uint8_t tmp[64];
+        memset(tmp, 0, sizeof(tmp));
+        int32_t ret = fnKeyboardReadState(keyboardHandle, tmp);
+        if (ret == SCE_OK) {
+            memcpy(kbdLast, tmp, sizeof(kbdLast));
+        }
+    } else if (keyboardHandle >= 0 && fnKeyboardRead != NULL) {
         for (int i = 0; i < 16; i++) {
             uint8_t tmp[64];
             memset(tmp, 0, sizeof(tmp));
-            int32_t ret = 0;
-            if (fnKeyboardReadState != NULL) {
-                ret = fnKeyboardReadState(keyboardHandle, tmp);
-            } else if (fnKeyboardRead != NULL) {
-                ret = fnKeyboardRead(keyboardHandle, tmp, 1);
-            } else {
-                break;
-            }
+            int32_t ret = fnKeyboardRead(keyboardHandle, tmp, 1);
             if (ret <= 0)
                 break;
             memcpy(kbdLast, tmp, sizeof(kbdLast));
-            if (fnKeyboardReadState != NULL)
-                break;
         }
     }
 
-    // خواندن موس (تا ۳۲ نمونه در هر فراخوانی)
+    // خواندن وضعیت فعلی موس
     int32_t dx = 0;
     int32_t dy = 0;
-    if (mouseHandle >= 0 && (fnMouseRead != NULL || fnMouseReadState != NULL)) {
+    if (mouseHandle >= 0 && fnMouseReadState != NULL) {
+        uint8_t tmp[64];
+        memset(tmp, 0, sizeof(tmp));
+        int32_t ret = fnMouseReadState(mouseHandle, tmp);
+        if (ret == SCE_OK) {
+            SceMouseData *m = (SceMouseData *) tmp;
+            mouseButtons = m->buttons;
+            dx += m->x;
+            dy += m->y;
+        }
+    } else if (mouseHandle >= 0 && fnMouseRead != NULL) {
         for (int i = 0; i < 32; i++) {
             uint8_t tmp[64];
             memset(tmp, 0, sizeof(tmp));
-            int32_t ret = 0;
-            if (fnMouseReadState != NULL) {
-                ret = fnMouseReadState(mouseHandle, tmp);
-            } else if (fnMouseRead != NULL) {
-                ret = fnMouseRead(mouseHandle, tmp, 1);
-            } else {
-                break;
-            }
+            int32_t ret = fnMouseRead(mouseHandle, tmp, 1);
             if (ret <= 0)
                 break;
             SceMouseData *m = (SceMouseData *) tmp;
             mouseButtons = m->buttons;
             dx += m->x;
             dy += m->y;
-            if (fnMouseReadState != NULL)
-                break;
         }
     }
 
@@ -276,7 +272,6 @@ static int32_t usbReadState(RemotePad *pad, OrbisPadData *data) {
     uint8_t l2 = 0;
     uint8_t r2 = 0;
 
-    // مودیفایرهای کیبورد (پشتیبانی از هر دو چیدمان)
     const uint8_t *kraw = kbdLast;
     const SceKeyboardData *kbd = (const SceKeyboardData *) kraw;
     uint8_t modByte = kraw[0];
@@ -307,11 +302,11 @@ static int32_t usbReadState(RemotePad *pad, OrbisPadData *data) {
     }
 
     // دکمه‌های موس
-    if (mouseButtons & 0x01) { // کلیک چپ -> R2 (شلیک)
+    if (mouseButtons & 0x01) { // کلیک چپ -> R2
         buttons |= ORBIS_PAD_BUTTON_R2;
         r2 = 255;
     }
-    if (mouseButtons & 0x02) { // کلیک راست -> L2 (هدف‌گیری)
+    if (mouseButtons & 0x02) { // کلیک راست -> L2
         buttons |= ORBIS_PAD_BUTTON_L2;
         l2 = 255;
     }
@@ -321,28 +316,28 @@ static int32_t usbReadState(RemotePad *pad, OrbisPadData *data) {
 
     // دکمه‌های کیبورد
     if (leftShift || rightShift)
-        buttons |= ORBIS_PAD_BUTTON_L3; // دویدن
+        buttons |= ORBIS_PAD_BUTTON_L3;
     if (leftCtrl)
-        buttons |= ORBIS_PAD_BUTTON_CIRCLE; // خم شدن / لغو
-    if (keyDownRaw(kraw, 0x2C) || keyDownRaw(kraw, 0x28)) // Space یا Enter -> Cross
+        buttons |= ORBIS_PAD_BUTTON_CIRCLE;
+    if (keyDownRaw(kraw, 0x2C) || keyDownRaw(kraw, 0x28))
         buttons |= ORBIS_PAD_BUTTON_CROSS;
-    if (keyDownRaw(kraw, 0x08) || keyDownRaw(kraw, 0x15) || keyDownRaw(kraw, 0x18)) // E / R / U -> Triangle
+    if (keyDownRaw(kraw, 0x08) || keyDownRaw(kraw, 0x15) || keyDownRaw(kraw, 0x18))
         buttons |= ORBIS_PAD_BUTTON_TRIANGLE;
-    if (keyDownRaw(kraw, 0x09) || keyDownRaw(kraw, 0x14)) // F / Q -> Square
+    if (keyDownRaw(kraw, 0x09) || keyDownRaw(kraw, 0x14))
         buttons |= ORBIS_PAD_BUTTON_SQUARE;
-    if (keyDownRaw(kraw, 0x2B)) // Tab -> L1
+    if (keyDownRaw(kraw, 0x2B))
         buttons |= ORBIS_PAD_BUTTON_L1;
-    if (keyDownRaw(kraw, 0x1D) || keyDownRaw(kraw, 0x13)) // Z / P -> R1
+    if (keyDownRaw(kraw, 0x1D) || keyDownRaw(kraw, 0x13))
         buttons |= ORBIS_PAD_BUTTON_R1;
-    if (keyDownRaw(kraw, 0x29) || keyDownRaw(kraw, 0x35)) // Escape یا ` -> Options
+    if (keyDownRaw(kraw, 0x29) || keyDownRaw(kraw, 0x35))
         buttons |= ORBIS_PAD_BUTTON_OPTIONS;
-    if (keyDownRaw(kraw, 0x52) || keyDownRaw(kraw, 0x60)) // جهت بالا یا Numpad8 -> D-pad Up
+    if (keyDownRaw(kraw, 0x52) || keyDownRaw(kraw, 0x60))
         buttons |= ORBIS_PAD_BUTTON_UP;
-    if (keyDownRaw(kraw, 0x51) || keyDownRaw(kraw, 0x5A)) // جهت پایین یا Numpad2 -> D-pad Down
+    if (keyDownRaw(kraw, 0x51) || keyDownRaw(kraw, 0x5A))
         buttons |= ORBIS_PAD_BUTTON_DOWN;
-    if (keyDownRaw(kraw, 0x50) || keyDownRaw(kraw, 0x5C)) // جهت چپ یا Numpad4 -> D-pad Left
+    if (keyDownRaw(kraw, 0x50) || keyDownRaw(kraw, 0x5C))
         buttons |= ORBIS_PAD_BUTTON_LEFT;
-    if (keyDownRaw(kraw, 0x4F) || keyDownRaw(kraw, 0x5E)) // جهت راست یا Numpad6 -> D-pad Right
+    if (keyDownRaw(kraw, 0x4F) || keyDownRaw(kraw, 0x5E))
         buttons |= ORBIS_PAD_BUTTON_RIGHT;
 
     data->buttons = buttons;
