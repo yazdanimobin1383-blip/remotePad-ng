@@ -12,7 +12,7 @@ extern const RemotePadDriver dummyDriver;
 extern const RemotePadDriver wsDriver;
 extern const RemotePadDriver usbDriver;
 
-static const RemotePadDriver *const padDrivers[] = {&dummyDriver, &wsDriver};
+static const RemotePadDriver *const padDrivers[] = {&dummyDriver, &usbDriver};
 
 #define GET_PAD(handle) \
     RemotePad *pad = NULL; \
@@ -112,7 +112,7 @@ static void share(int32_t index, int32_t realHandle) {
         return;
     scePthreadMutexLock(&rps.padMutex);
     rps.pads[index].sharedHandle = realHandle;
-    rps.pads[index].driver = &wsDriver;
+    rps.pads[index].driver = &usbDriver;
     scePthreadMutexUnlock(&rps.padMutex);
     final_printf("[RemotePad] pad %d is added to the real controller (handle %d)\n", index + 1, realHandle);
     notifyStatus();
@@ -135,7 +135,6 @@ static inline uint8_t fartherFromCenter(uint8_t a, uint8_t b) {
 }
 
 static void mergeShared(int32_t realHandle, OrbisPadData *data, int32_t count) {
-    // Called for every read of every real controller: return early without locking
     int32_t index = sharedIndex(realHandle);
     if (index < 0 || count <= 0 || !rps.pads[index].deviceConnected)
         return;
@@ -156,7 +155,6 @@ static void mergeShared(int32_t realHandle, OrbisPadData *data, int32_t count) {
             sample->analogButtons.r2 = remote.analogButtons.r2;
         if (remote.touch.fingers > 0)
             sample->touch = remote.touch;
-        // The phone keeps the player connected even when the DualShock is off
         sample->connected = 1;
     }
 }
@@ -185,7 +183,6 @@ static void shareResetLightBar(int32_t realHandle) {
     scePthreadMutexUnlock(&rps.padMutex);
 }
 
-// What the game is told about the controller: connected only while a device drives it (unless always_connected)
 static void stampConnection(const RemotePad *pad, OrbisPadData *data, int32_t count) {
     bool connected = rps.alwaysConnected || pad->deviceConnected;
     uint8_t connectCount = pad->connectCount;
@@ -198,7 +195,6 @@ static void stampConnection(const RemotePad *pad, OrbisPadData *data, int32_t co
 }
 
 static int32_t term(void) {
-    // Stop the drivers first: their threads push pad data and use the mutexes destroyed below
     for (size_t i = 0; i < ARRAY_SIZE(padDrivers); i++) {
         if (padDrivers[i]->term)
             padDrivers[i]->term(padDrivers[i]);
@@ -245,7 +241,6 @@ static int32_t getPad(int32_t handle, RemotePad **padPtr) {
             break;
         }
         if (rps.pads[i].handle + REMOTE_PAD_SPECIAL_HANDLE_OFFSET == handle) {
-            // The special port reads and answers like the pad itself
             pad = &rps.pads[i];
             if (!pad->specialOpen)
                 return ORBIS_HID_ERROR_ALREADY_LOGGED_OUT;
@@ -258,8 +253,6 @@ static int32_t getPad(int32_t handle, RemotePad **padPtr) {
     return 0;
 }
 
-// A NULL buffer is refused before anything is touched; for a real controller the hook then hands the call to
-// the system, which reports its own error.
 #define CHECK_ARG(ptr) \
     if ((ptr) == NULL) \
         return ORBIS_PAD_ERROR_INVALID_ARG;
@@ -338,9 +331,6 @@ static int32_t padGetHandle(int32_t userId, uint32_t controller_type, uint32_t c
     return ORBIS_PAD_ERROR_DEVICE_NO_HANDLE;
 }
 
-// Unity opens a player's special port right after the standard one, compares the two controllers and closes
-// one of them. If the special port can't be opened, the player gets no controller at all ("Sign in" in
-// Tricky Towers). A remote pad has no special device: its special port is the same pad.
 static int32_t openSpecialPort(int32_t userId, int32_t index) {
     scePthreadMutexLock(&rps.padMutex);
     RemotePad *pad = &rps.pads[index];
@@ -349,7 +339,7 @@ static int32_t openSpecialPort(int32_t userId, int32_t index) {
         return ORBIS_PAD_ERROR_ALREADY_OPENED;
     }
     pad->specialOpen = true;
-    pad->driver = &wsDriver;
+    pad->driver = &usbDriver;
     int32_t handle = pad->handle + REMOTE_PAD_SPECIAL_HANDLE_OFFSET;
     scePthreadMutexUnlock(&rps.padMutex);
 
@@ -365,7 +355,7 @@ static int32_t padOpen(int32_t userId, int32_t type, int32_t index, void *param)
     if (type == ORBIS_PAD_PORT_TYPE_SPECIAL)
         return openSpecialPort(userId, index);
     if (type != ORBIS_PAD_PORT_TYPE_STANDARD)
-        return ORBIS_PAD_ERROR_INVALID_PORT; // the remote control port: a remote pad has none
+        return ORBIS_PAD_ERROR_INVALID_PORT;
     scePthreadMutexLock(&rps.padMutex);
     for (int i = 0; i < REMOTE_PAD_MAX_PADS; i++) {
         if (rps.pads[i].userId == userId) {
@@ -374,17 +364,14 @@ static int32_t padOpen(int32_t userId, int32_t type, int32_t index, void *param)
         }
     }
     if (rps.pads[index].userId != 0) {
-        // Every remote user owns the pad with its own index, so this means two users share an index
         scePthreadMutexUnlock(&rps.padMutex);
         final_printf("[RemotePad] pad %d is already used by user 0x%08X\n", index + 1, rps.pads[index].userId);
         return ORBIS_PAD_ERROR_ALREADY_OPENED;
     }
 
-    // TODO: Choose driver based on configuration file
     rps.pads[index].userId = userId;
-    rps.pads[index].driver = &wsDriver;
+    rps.pads[index].driver = &usbDriver;
     handle = rps.pads[index].handle;
-    // Don't replay input that arrived before the game opened this pad
     resetPadData(index);
     scePthreadMutexUnlock(&rps.padMutex);
 
@@ -396,7 +383,6 @@ static int32_t padOpen(int32_t userId, int32_t type, int32_t index, void *param)
 static int32_t padClose(int32_t handle) {
     GET_PAD(handle)
     if (handle != pad->handle) {
-        // The special port: the pad itself stays open
         pad->specialOpen = false;
         scePthreadMutexUnlock(&rps.padMutex);
         final_printf("[RemotePad] pad %d: special port closed\n", pad->index + 1);
@@ -467,7 +453,6 @@ void emptyPadData(OrbisPadData *data) {
     data->leftStick.y = 128;
     data->rightStick.x = 128;
     data->rightStick.y = 128;
-    // Identity orientation, like a real controller at rest (an all-zero quaternion can't be normalized)
     data->quat.w = 1.0f;
     data->timestamp = sceKernelGetProcessTime();
 }
@@ -499,7 +484,6 @@ void resetPadData(size_t index) {
     scePthreadMutexUnlock(&rps.dataMutex);
 }
 
-// Same buttons and the same fingers on the touchpad: the samples differ only in stick, trigger or finger positions
 static bool sameEdges(const OrbisPadData *a, const OrbisPadData *b) {
     if (a->buttons != b->buttons || a->touch.fingers != b->touch.fingers)
         return false;
@@ -515,8 +499,6 @@ void pushPadData(size_t index, OrbisPadData *data) {
         return;
     }
     scePthreadMutexLock(&rps.dataMutex);
-    // A game that reads one sample per frame must not fall behind: a sample that only moves a stick replaces
-    // the newest unread one. Presses, releases and touches still get their own sample, so none is missed.
     OrbisPadData *newest = peekNewestData(rps.pads[index].padData);
     if (newest != NULL && sameEdges(newest, data))
         memcpy(newest, data, sizeof(OrbisPadData));
@@ -544,8 +526,6 @@ int32_t getPadData(size_t index, OrbisPadData *data, int32_t count) {
     scePthreadMutexLock(&rps.dataMutex);
     ret = getData(rps.pads[index].padData, data, count);
     if (ret == 0) {
-        // A real controller keeps sending reports even when nothing changes, so games expect at least one
-        // sample per read. Repeat the latest state instead of returning nothing (which looked like a release).
         getLatestData(rps.pads[index].padData, data);
         data->timestamp = sceKernelGetProcessTime();
         ret = 1;
